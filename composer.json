@@ -11,7 +11,7 @@
 		"wp-slug": "orbis-moneybird"
 	},
 	"require": {
-		"automattic/jetpack-autoloader": "^3.0",
+		"automattic/jetpack-autoloader": "^6.0",
 		"pronamic/wp-http": "^1.2"
 	},
 	"require-dev": {
