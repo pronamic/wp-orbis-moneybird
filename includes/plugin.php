@@ -438,17 +438,10 @@ add_action(
 
 				$detail = new \Pronamic\Moneybird\SalesInvoiceDetail();
 
-				$detail->description = \implode(
-					"\r\n",
-					[
-						\sprintf(
-							'*%s · %s · verlengdatum %s*',
-							$example->product_name,
-							$example->parent_name,
-							$example_period->get_end()->format( 'd-m-Y' )
-						),
-						'Licenties met een afwijkende periode factureren we eenmalig naar rato tot de verlengdatum. Uitleg: https://www.pronamic.nl/google-workspace-verlengdatum/',
-					]
+				$detail->description = \sprintf(
+					'*Google Workspace %s · verlenging op %s* (uitleg: pronamic.nl/google-workspace-verlengdatum)',
+					$example->parent_name,
+					$example_period->get_end()->format( 'd-m-Y' )
 				);
 
 				$sales_invoice->details_attributes[] = $detail;
@@ -484,9 +477,9 @@ function orbis_moneybird_subscription_get_sales_invoice_details( $subscription, 
 	$factor = $billing_period->get_factor();
 
 	/**
-	 * Pro rata, for example `naar rato 78/365 dagen`, so the quantity on the invoice can be traced.
+	 * Pro rata, for example `78 van 365 dagen`, so the quantity on the invoice can be traced.
 	 */
-	$pro_rata = ( $factor < 1 ) ? \sprintf( 'naar rato %d/%d dagen', $billing_period->get_days(), $billing_period->get_interval_days() ) : '';
+	$pro_rata = ( $factor < 1 ) ? \sprintf( '%d van %d dagen', $billing_period->get_days(), $billing_period->get_interval_days() ) : '';
 
 	/**
 	 * In Orbis a subscription annual period is from, for example, 2005-01-01 to 2006-01-01 (exclusive).
