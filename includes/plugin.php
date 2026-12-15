@@ -350,6 +350,8 @@ add_action(
 						product.post_id AS product_post_id,
 						product.interval AS product_interval,
 						product.price,
+						post.post_parent AS parent_post_id,
+						parent.name AS parent_name,
 						parent.expiration_date AS parent_expiration_date
 					FROM
 						$wpdb->orbis_subscriptions AS subscription
@@ -364,6 +366,9 @@ add_action(
 								ON ( post.post_parent > 0 AND parent.post_id = post.post_parent )
 					WHERE
 						subscription.id IN ( %s )
+					ORDER BY
+						post.post_parent,
+						subscription.id
 					SQL,
 					\implode( ', ', \array_fill( 0, count( $subscription_ids ), '%d' ) ),
 				),
@@ -373,10 +378,90 @@ add_action(
 
 		$references = [];
 
+		/**
+		 * Billing periods.
+		 *
+		 * Child subscriptions, for example the licences of a Google Workspace subscription,
+		 * are billed pro rata up to the expiration date of the parent subscription.
+		 *
+		 * @link https://github.com/pronamic/orbis.pronamic.nl/issues/83
+		 * @link https://github.com/pronamic/orbis.pronamic.nl/issues/96
+		 */
+		$billing_until = null;
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		if ( \array_key_exists( 'billing_until', $_GET ) ) {
+			// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			$billing_until_date = DateTimeImmutable::createFromFormat( 'Y-m-d', \sanitize_text_field( \wp_unslash( $_GET['billing_until'] ) ) );
+
+			if ( $billing_until_date instanceof DateTimeImmutable ) {
+				$billing_until = $billing_until_date;
+			}
+		}
+
+		$billing_periods = [];
+
+		/**
+		 * Pro rata child subscriptions per parent subscription, to explain
+		 * the deviating periods and quantities on the invoice.
+		 */
+		$pro_rata_children = [];
+
+		foreach ( $subscriptions as $subscription ) {
+			$billing_period = \Pronamic\Orbis\Subscriptions\BillingPeriod::from_start(
+				DateTimeImmutable::createFromFormat( 'Y-m-d', $subscription->start_date ),
+				$subscription->product_interval,
+				null === $subscription->parent_expiration_date ? null : DateTimeImmutable::createFromFormat( 'Y-m-d', $subscription->parent_expiration_date )
+			);
+
+			if ( null !== $billing_until ) {
+				$billing_period = $billing_period->limit( $billing_until );
+			}
+
+			$billing_periods[ $subscription->id ] = $billing_period;
+
+			if ( null !== $subscription->parent_expiration_date && $billing_period->get_factor() < 1 && ! \array_key_exists( $subscription->parent_post_id, $pro_rata_children ) ) {
+				$pro_rata_children[ $subscription->parent_post_id ] = $subscription;
+			}
+		}
+
 		foreach ( $subscriptions as $subscription ) {
 			$references[] = \get_post_meta( $subscription->post_id, '_orbis_invoice_reference', true );
 
-			$details = orbis_moneybird_subscription_get_sales_invoice_details( $subscription );
+			/**
+			 * Explanation above the licences of a parent subscription
+			 * when at least one of them is billed pro rata.
+			 */
+			if ( \array_key_exists( $subscription->parent_post_id, $pro_rata_children ) ) {
+				$example        = $pro_rata_children[ $subscription->parent_post_id ];
+				$example_period = $billing_periods[ $example->id ];
+
+				$detail = new \Pronamic\Moneybird\SalesInvoiceDetail();
+
+				$detail->description = \implode(
+					"\r\n",
+					[
+						\sprintf(
+							'*%s · %s · verlengdatum %s*',
+							$example->product_name,
+							$example->parent_name,
+							$example_period->get_end()->format( 'd-m-Y' )
+						),
+						\sprintf(
+							'Alle licenties van dit abonnement worden op dezelfde datum verlengd. Licenties met een afwijkende periode factureren we eenmalig naar rato tot de verlengdatum. Het aantal is het deel van de volledige periode, bijvoorbeeld %s = %d van %d dagen. Daarna lopen alle licenties gelijk.',
+							\number_format( \round( $example_period->get_factor(), 2 ), 2, ',', '' ),
+							$example_period->get_days(),
+							$example_period->get_interval_days()
+						),
+					]
+				);
+
+				$sales_invoice->details_attributes[] = $detail;
+
+				unset( $pro_rata_children[ $subscription->parent_post_id ] );
+			}
+
+			$details = orbis_moneybird_subscription_get_sales_invoice_details( $subscription, $billing_periods[ $subscription->id ] );
 
 			foreach ( $details as $detail ) {
 				$sales_invoice->details_attributes[] = $detail;
@@ -391,35 +476,22 @@ add_action(
 	}
 );
 
-function orbis_moneybird_subscription_get_sales_invoice_details( $subscription ) {
+/**
+ * Get the sales invoice details of a subscription.
+ *
+ * @param object                                      $subscription   Subscription row.
+ * @param \Pronamic\Orbis\Subscriptions\BillingPeriod $billing_period Billing period.
+ * @return \Pronamic\Moneybird\SalesInvoiceDetail[]
+ */
+function orbis_moneybird_subscription_get_sales_invoice_details( $subscription, $billing_period ) {
 	$subscription_reference = '#subscription_' . $subscription->id;
 
-	/**
-	 * Billing period.
-	 *
-	 * Child subscriptions, for example the licences of a Google Workspace subscription,
-	 * are billed pro rata up to the expiration date of the parent subscription.
-	 *
-	 * @link https://github.com/pronamic/orbis.pronamic.nl/issues/83
-	 * @link https://github.com/pronamic/orbis.pronamic.nl/issues/96
-	 */
-	$billing_period = \Pronamic\Orbis\Subscriptions\BillingPeriod::from_start(
-		DateTimeImmutable::createFromFormat( 'Y-m-d', $subscription->start_date ),
-		$subscription->product_interval,
-		null === $subscription->parent_expiration_date ? null : DateTimeImmutable::createFromFormat( 'Y-m-d', $subscription->parent_expiration_date )
-	);
-
-	if ( array_key_exists( 'billing_until', $_GET ) ) {
-		$billing_until_string = \sanitize_text_field( \wp_unslash( $_GET['billing_until'] ) );
-
-		$billing_until_date = DateTimeImmutable::createFromFormat( 'Y-m-d', $billing_until_string );
-
-		if ( $billing_until_date instanceof DateTimeImmutable ) {
-			$billing_period = $billing_period->limit( $billing_until_date );
-		}
-	}
-
 	$factor = $billing_period->get_factor();
+
+	/**
+	 * Pro rata, for example `naar rato 78/365 dagen`, so the quantity on the invoice can be traced.
+	 */
+	$pro_rata = ( $factor < 1 ) ? \sprintf( 'naar rato %d/%d dagen', $billing_period->get_days(), $billing_period->get_interval_days() ) : '';
 
 	/**
 	 * In Orbis a subscription annual period is from, for example, 2005-01-01 to 2006-01-01 (exclusive).
@@ -484,10 +556,11 @@ function orbis_moneybird_subscription_get_sales_invoice_details( $subscription )
 						'{subscription_name}' => $subscription_name,
 					]
 				),
-				$subscription_reference
+				$pro_rata,
+				$subscription_reference,
 			];
 
-			$detail->description = \implode( ' · ', $description_parts );
+			$detail->description = \implode( ' · ', \array_filter( $description_parts ) );
 
 			$details[] = $detail;
 		}
@@ -502,10 +575,11 @@ function orbis_moneybird_subscription_get_sales_invoice_details( $subscription )
 	$description_parts = [
 		$subscription->product_name,
 		( '' === $description_line ) ? $subscription->name : $description_line,
-		$subscription_reference
+		$pro_rata,
+		$subscription_reference,
 	];
 
-	$description = \implode( ' · ', $description_parts );
+	$description = \implode( ' · ', \array_filter( $description_parts ) );
 
 	$detail->description = $description;
 	$detail->amount      = \round( '1' * $factor, 2 );
