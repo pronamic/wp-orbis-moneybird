@@ -349,12 +349,19 @@ add_action(
 						product.name AS product_name,
 						product.post_id AS product_post_id,
 						product.interval AS product_interval,
-						product.price
+						product.price,
+						parent.expiration_date AS parent_expiration_date
 					FROM
 						$wpdb->orbis_subscriptions AS subscription
 							INNER JOIN
 						$wpdb->orbis_products AS product
 								ON subscription.product_id = product.id
+							INNER JOIN
+						$wpdb->posts AS post
+								ON subscription.post_id = post.ID
+							LEFT JOIN
+						$wpdb->orbis_subscriptions AS parent
+								ON ( post.post_parent > 0 AND parent.post_id = post.post_parent )
 					WHERE
 						subscription.id IN ( %s )
 					SQL,
@@ -387,32 +394,20 @@ add_action(
 function orbis_moneybird_subscription_get_sales_invoice_details( $subscription ) {
 	$subscription_reference = '#subscription_' . $subscription->id;
 
-	$date_start = DateTimeImmutable::createFromFormat( 'Y-m-d', $subscription->start_date )->setTime( 0, 0 );
-
-	switch ( $subscription->product_interval ) {
-		case 'M':
-			$date_end = $date_start->modify( '+1 month' );
-			break;
-		case 'Y':
-			$date_end = $date_start->modify( '+1 year' );
-			break;
-		case '2Y':
-			$date_end = $date_start->modify( '+2 years' );
-			break;
-		default:
-			throw new Exception( 'Unsupported product interval: ' . $subscription->product_interval );
-	}
-
 	/**
-	 * In Orbis a subscription annual period is from, for example, 2005-01-01 to 2006-01-01 (exclusive).
-	 * In Moneybrid and accounting this actually runs from 2005-01-01 to 2005-12-31 (inclusive).
-	 * That's why we're moving the end date back one day.
+	 * Billing period.
 	 *
-	 * @link https://taaladvies.net/tot-of-tot-en-met/
+	 * Child subscriptions, for example the licences of a Google Workspace subscription,
+	 * are billed pro rata up to the expiration date of the parent subscription.
+	 *
+	 * @link https://github.com/pronamic/orbis.pronamic.nl/issues/83
+	 * @link https://github.com/pronamic/orbis.pronamic.nl/issues/96
 	 */
-	$date_end = $date_end->modify( '-1 day' );
-
-	$factor = 1;
+	$billing_period = \Pronamic\Orbis\Subscriptions\BillingPeriod::from_start(
+		DateTimeImmutable::createFromFormat( 'Y-m-d', $subscription->start_date ),
+		$subscription->product_interval,
+		null === $subscription->parent_expiration_date ? null : DateTimeImmutable::createFromFormat( 'Y-m-d', $subscription->parent_expiration_date )
+	);
 
 	if ( array_key_exists( 'billing_until', $_GET ) ) {
 		$billing_until_string = \sanitize_text_field( \wp_unslash( $_GET['billing_until'] ) );
@@ -420,16 +415,20 @@ function orbis_moneybird_subscription_get_sales_invoice_details( $subscription )
 		$billing_until_date = DateTimeImmutable::createFromFormat( 'Y-m-d', $billing_until_string );
 
 		if ( $billing_until_date instanceof DateTimeImmutable ) {
-			$effective_end = \min( $date_end, $billing_until_date );
-
-			$total_days    = (int) $date_start->diff( $date_end )->days;
-			$billable_days = (int) $date_start->diff( $effective_end )->days;
-
-			$factor = $billable_days / $total_days;
-
-			$date_end = $effective_end;
+			$billing_period = $billing_period->limit( $billing_until_date );
 		}
 	}
+
+	$factor = $billing_period->get_factor();
+
+	/**
+	 * In Orbis a subscription annual period is from, for example, 2005-01-01 to 2006-01-01 (exclusive).
+	 * In Moneybrid and accounting this actually runs from 2005-01-01 to 2005-12-31 (inclusive).
+	 *
+	 * @link https://taaladvies.net/tot-of-tot-en-met/
+	 */
+	$date_start = $billing_period->get_start();
+	$date_end   = $billing_period->get_inclusive_end();
 
 	/**
 	 * Description.
