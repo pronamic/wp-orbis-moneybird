@@ -482,6 +482,15 @@ function orbis_moneybird_subscription_get_sales_invoice_details( $subscription, 
 	$pro_rata = ( $factor < 1 ) ? \sprintf( '%d van %d dagen', $billing_period->get_days(), $billing_period->get_interval_days() ) : '';
 
 	/**
+	 * The subscription reference closes the description, on a second line
+	 * together with the pro rata days, for example:
+	 *
+	 * Google Workspace Business Starter · info@example.com
+	 * 78 van 365 dagen · #subscription_123
+	 */
+	$reference_suffix = ( '' === $pro_rata ) ? ' · ' . $subscription_reference : "\r\n" . $pro_rata . ' · ' . $subscription_reference;
+
+	/**
 	 * In Orbis a subscription annual period is from, for example, 2005-01-01 to 2006-01-01 (exclusive).
 	 * In Moneybrid and accounting this actually runs from 2005-01-01 to 2005-12-31 (inclusive).
 	 *
@@ -544,11 +553,9 @@ function orbis_moneybird_subscription_get_sales_invoice_details( $subscription, 
 						'{subscription_name}' => $subscription_name,
 					]
 				),
-				$pro_rata,
-				$subscription_reference,
 			];
 
-			$detail->description = \implode( ' · ', \array_filter( $description_parts ) );
+			$detail->description = \implode( ' · ', $description_parts ) . $reference_suffix;
 
 			$details[] = $detail;
 		}
@@ -563,11 +570,9 @@ function orbis_moneybird_subscription_get_sales_invoice_details( $subscription, 
 	$description_parts = [
 		$subscription->product_name,
 		( '' === $description_line ) ? $subscription->name : $description_line,
-		$pro_rata,
-		$subscription_reference,
 	];
 
-	$description = \implode( ' · ', \array_filter( $description_parts ) );
+	$description = \implode( ' · ', $description_parts ) . $reference_suffix;
 
 	$detail->description = $description;
 	$detail->amount      = \round( '1' * $factor, 2 );
