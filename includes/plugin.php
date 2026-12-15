@@ -405,12 +405,6 @@ add_action(
 
 		$billing_periods = [];
 
-		/**
-		 * Pro rata child subscriptions per parent subscription, to explain
-		 * the deviating periods and quantities on the invoice.
-		 */
-		$pro_rata_children = [];
-
 		foreach ( $subscriptions as $subscription ) {
 			$billing_period = \Pronamic\Orbis\Subscriptions\BillingPeriod::from_start(
 				DateTimeImmutable::createFromFormat( 'Y-m-d', $subscription->start_date ),
@@ -423,50 +417,16 @@ add_action(
 			}
 
 			$billing_periods[ $subscription->id ] = $billing_period;
-
-			if ( null !== $subscription->parent_expiration_date && $billing_period->get_factor() < 1 && ! \array_key_exists( $subscription->parent_post_id, $pro_rata_children ) ) {
-				$pro_rata_children[ $subscription->parent_post_id ] = $subscription;
-			}
 		}
 
 		foreach ( $subscriptions as $subscription ) {
 			$references[] = \get_post_meta( $subscription->post_id, '_orbis_invoice_reference', true );
 
-			/**
-			 * Explanation above the licences of a parent subscription
-			 * when at least one of them is billed pro rata. The text is
-			 * the pro rata note of the product of the parent subscription,
-			 * with the placeholders `{name}` and `{date}`, for example:
-			 *
-			 * *Google Workspace {name} · verlenging op {date}*
-			 * pronamic.nl/google-workspace-verlengdatum
-			 */
-			if ( \array_key_exists( $subscription->parent_post_id, $pro_rata_children ) ) {
-				$example        = $pro_rata_children[ $subscription->parent_post_id ];
-				$example_period = $billing_periods[ $example->id ];
-
-				$note = (string) \get_post_meta( (int) $example->parent_product_post_id, '_orbis_product_pro_rata_note', true );
-
-				if ( '' === \trim( $note ) ) {
-					$note = '*{name} · verlenging op {date}*';
-				}
-
-				$detail = new \Pronamic\Moneybird\SalesInvoiceDetail();
-
-				$detail->description = \strtr(
-					\str_replace( [ "\r\n", "\n" ], [ "\n", "\r\n" ], \trim( $note ) ),
-					[
-						'{name}' => $example->parent_name,
-						'{date}' => $example_period->get_end()->format( 'd-m-Y' ),
-					]
-				);
-
-				$sales_invoice->details_attributes[] = $detail;
-
-				unset( $pro_rata_children[ $subscription->parent_post_id ] );
-			}
-
-			$details = orbis_moneybird_subscription_get_sales_invoice_details( $subscription, $billing_periods[ $subscription->id ] );
+			$details = orbis_moneybird_subscription_get_sales_invoice_details(
+				$subscription,
+				$billing_periods[ $subscription->id ],
+				orbis_moneybird_subscription_get_pro_rata_note( $subscription, $billing_periods[ $subscription->id ] )
+			);
 
 			foreach ( $details as $detail ) {
 				$sales_invoice->details_attributes[] = $detail;
@@ -482,30 +442,81 @@ add_action(
 );
 
 /**
+ * Get the pro rata note of a subscription.
+ *
+ * Child subscriptions, for example the licences of a Google Workspace subscription,
+ * are billed pro rata up to the expiration date of the parent subscription. The note
+ * explains why, it is the pro rata note of the product of the parent subscription,
+ * with the placeholders `{name}` for the parent subscription name and `{date}` for
+ * the renewal date, for example:
+ *
+ * verlengdatum gelijk getrokken met Google
+ * pronamic.nl/google-workspace-verlengdatum
+ *
+ * @param object                                      $subscription   Subscription row.
+ * @param \Pronamic\Orbis\Subscriptions\BillingPeriod $billing_period Billing period.
+ * @return string
+ */
+function orbis_moneybird_subscription_get_pro_rata_note( $subscription, $billing_period ) {
+	if ( null === $subscription->parent_expiration_date || null === $subscription->parent_product_post_id ) {
+		return '';
+	}
+
+	if ( $billing_period->get_factor() >= 1 ) {
+		return '';
+	}
+
+	$note = \get_post_meta( (int) $subscription->parent_product_post_id, '_orbis_product_pro_rata_note', true );
+
+	if ( ! \is_string( $note ) ) {
+		return '';
+	}
+
+	/**
+	 * The first line of the note follows the pro rata days, further lines,
+	 * for example a link with more information, are kept on their own line.
+	 */
+	$note = \implode( "\r\n", \array_filter( \array_map( 'trim', \preg_split( '/\R/', $note ) ) ) );
+
+	return \strtr(
+		$note,
+		[
+			'{name}' => $subscription->parent_name,
+			'{date}' => $billing_period->get_end()->format( 'd-m-Y' ),
+		]
+	);
+}
+
+/**
  * Get the sales invoice details of a subscription.
  *
  * @param object                                      $subscription   Subscription row.
  * @param \Pronamic\Orbis\Subscriptions\BillingPeriod $billing_period Billing period.
+ * @param string                                      $pro_rata_note  Pro rata note.
  * @return \Pronamic\Moneybird\SalesInvoiceDetail[]
  */
-function orbis_moneybird_subscription_get_sales_invoice_details( $subscription, $billing_period ) {
+function orbis_moneybird_subscription_get_sales_invoice_details( $subscription, $billing_period, $pro_rata_note = '' ) {
 	$subscription_reference = '#subscription_' . $subscription->id;
 
 	$factor = $billing_period->get_factor();
 
 	/**
-	 * The subscription reference closes the description, on a second line
-	 * together with the pro rata days and the full price, for example:
+	 * The subscription reference closes the first line of the description,
+	 * when billed pro rata followed by a second line with the pro rata days,
+	 * the full price and the pro rata note, for example:
 	 *
-	 * Google Workspace Business Starter · info@example.com
-	 * 78 van 365 dagen van € 81,60 · #subscription_123
+	 * Google Workspace Business Starter · info@example.com · #subscription_123
+	 * 78 van 365 dagen van € 81,60 · verlengdatum gelijk getrokken met Google
+	 * pronamic.nl/google-workspace-verlengdatum
 	 *
 	 * @param mixed $full_price Full price of the interval.
 	 * @return string
 	 */
-	$get_reference_suffix = static function ( $full_price ) use ( $factor, $billing_period, $subscription_reference ): string {
+	$get_reference_suffix = static function ( $full_price ) use ( $factor, $billing_period, $subscription_reference, $pro_rata_note ): string {
+		$suffix = ' · ' . $subscription_reference;
+
 		if ( $factor >= 1 ) {
-			return ' · ' . $subscription_reference;
+			return $suffix;
 		}
 
 		$pro_rata = \sprintf( '%d van %d dagen', $billing_period->get_days(), $billing_period->get_interval_days() );
@@ -514,7 +525,11 @@ function orbis_moneybird_subscription_get_sales_invoice_details( $subscription, 
 			$pro_rata .= ' van € ' . \number_format( (float) $full_price, 2, ',', '.' );
 		}
 
-		return "\r\n" . $pro_rata . ' · ' . $subscription_reference;
+		if ( '' !== $pro_rata_note ) {
+			$pro_rata .= ' · ' . $pro_rata_note;
+		}
+
+		return $suffix . "\r\n" . $pro_rata;
 	};
 
 	/**
