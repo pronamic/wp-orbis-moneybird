@@ -352,7 +352,8 @@ add_action(
 						product.price,
 						post.post_parent AS parent_post_id,
 						parent.name AS parent_name,
-						parent.expiration_date AS parent_expiration_date
+						parent.expiration_date AS parent_expiration_date,
+						parent_product.post_id AS parent_product_post_id
 					FROM
 						$wpdb->orbis_subscriptions AS subscription
 							INNER JOIN
@@ -364,6 +365,9 @@ add_action(
 							LEFT JOIN
 						$wpdb->orbis_subscriptions AS parent
 								ON ( post.post_parent > 0 AND parent.post_id = post.post_parent )
+							LEFT JOIN
+						$wpdb->orbis_products AS parent_product
+								ON parent.product_id = parent_product.id
 					WHERE
 						subscription.id IN ( %s )
 					ORDER BY
@@ -430,18 +434,31 @@ add_action(
 
 			/**
 			 * Explanation above the licences of a parent subscription
-			 * when at least one of them is billed pro rata.
+			 * when at least one of them is billed pro rata. The text is
+			 * the pro rata note of the product of the parent subscription,
+			 * with the placeholders `{name}` and `{date}`, for example:
+			 *
+			 * *Google Workspace {name} · verlenging op {date}*
+			 * pronamic.nl/google-workspace-verlengdatum
 			 */
 			if ( \array_key_exists( $subscription->parent_post_id, $pro_rata_children ) ) {
 				$example        = $pro_rata_children[ $subscription->parent_post_id ];
 				$example_period = $billing_periods[ $example->id ];
 
+				$note = (string) \get_post_meta( (int) $example->parent_product_post_id, '_orbis_product_pro_rata_note', true );
+
+				if ( '' === \trim( $note ) ) {
+					$note = '*{name} · verlenging op {date}*';
+				}
+
 				$detail = new \Pronamic\Moneybird\SalesInvoiceDetail();
 
-				$detail->description = \sprintf(
-					"*Google Workspace %s · verlenging op %s*\r\npronamic.nl/google-workspace-verlengdatum",
-					$example->parent_name,
-					$example_period->get_end()->format( 'd-m-Y' )
+				$detail->description = \strtr(
+					\str_replace( [ "\r\n", "\n" ], [ "\n", "\r\n" ], \trim( $note ) ),
+					[
+						'{name}' => $example->parent_name,
+						'{date}' => $example_period->get_end()->format( 'd-m-Y' ),
+					]
 				);
 
 				$sales_invoice->details_attributes[] = $detail;
