@@ -447,12 +447,7 @@ add_action(
 							$example->parent_name,
 							$example_period->get_end()->format( 'd-m-Y' )
 						),
-						\sprintf(
-							'Alle licenties van dit abonnement worden op dezelfde datum verlengd. Licenties met een afwijkende periode factureren we eenmalig naar rato tot de verlengdatum. Het aantal is het deel van de volledige periode, bijvoorbeeld %s = %d van %d dagen. Daarna lopen alle licenties gelijk.',
-							\number_format( \round( $example_period->get_factor(), 2 ), 2, ',', '' ),
-							$example_period->get_days(),
-							$example_period->get_interval_days()
-						),
+						'Licenties met een afwijkende periode factureren we eenmalig naar rato tot de verlengdatum. Uitleg: https://www.pronamic.nl/google-workspace-verlengdatum/',
 					]
 				);
 
