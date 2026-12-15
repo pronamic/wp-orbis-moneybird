@@ -439,7 +439,7 @@ add_action(
 				$detail = new \Pronamic\Moneybird\SalesInvoiceDetail();
 
 				$detail->description = \sprintf(
-					'*Google Workspace %s · verlenging op %s* (uitleg: pronamic.nl/google-workspace-verlengdatum)',
+					"*Google Workspace %s · verlenging op %s*\r\nUitleg: pronamic.nl/google-workspace-verlengdatum",
 					$example->parent_name,
 					$example_period->get_end()->format( 'd-m-Y' )
 				);
