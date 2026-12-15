@@ -494,18 +494,40 @@ function orbis_moneybird_subscription_get_sales_invoice_details( $subscription, 
 	$factor = $billing_period->get_factor();
 
 	/**
-	 * Pro rata, for example `78 van 365 dagen`, so the quantity on the invoice can be traced.
-	 */
-	$pro_rata = ( $factor < 1 ) ? \sprintf( '%d van %d dagen', $billing_period->get_days(), $billing_period->get_interval_days() ) : '';
-
-	/**
 	 * The subscription reference closes the description, on a second line
-	 * together with the pro rata days, for example:
+	 * together with the pro rata days and the full price, for example:
 	 *
 	 * Google Workspace Business Starter · info@example.com
-	 * 78 van 365 dagen · #subscription_123
+	 * 78 van 365 dagen van € 81,60 · #subscription_123
+	 *
+	 * @param mixed $full_price Full price of the interval.
+	 * @return string
 	 */
-	$reference_suffix = ( '' === $pro_rata ) ? ' · ' . $subscription_reference : "\r\n" . $pro_rata . ' · ' . $subscription_reference;
+	$get_reference_suffix = static function ( $full_price ) use ( $factor, $billing_period, $subscription_reference ): string {
+		if ( $factor >= 1 ) {
+			return ' · ' . $subscription_reference;
+		}
+
+		$pro_rata = \sprintf( '%d van %d dagen', $billing_period->get_days(), $billing_period->get_interval_days() );
+
+		if ( \is_numeric( $full_price ) ) {
+			$pro_rata .= ' van € ' . \number_format( (float) $full_price, 2, ',', '.' );
+		}
+
+		return "\r\n" . $pro_rata . ' · ' . $subscription_reference;
+	};
+
+	/**
+	 * Pro rata price.
+	 *
+	 * The price is calculated pro rata instead of the quantity, so the quantity stays whole
+	 * and the invoice can be checked: 1 × € 17,44 (78/365 × € 81,60) instead of 0.21 × € 81,60,
+	 * which is € 17,14 because the quantity was rounded to 2 decimals.
+	 *
+	 * @param mixed $full_price Full price of the interval.
+	 * @return string
+	 */
+	$get_pro_rata_price = static fn ( $full_price ): string => \number_format( (float) $full_price * $factor, 2, '.', '' );
 
 	/**
 	 * In Orbis a subscription annual period is from, for example, 2005-01-01 to 2006-01-01 (exclusive).
@@ -551,7 +573,20 @@ function orbis_moneybird_subscription_get_sales_invoice_details( $subscription, 
 			}
 
 			$detail->period = $date_start->format( 'Ymd' ) . '..' . $date_end->format( 'Ymd' );
-			$detail->amount = \round( $detail->amount * $factor, 2 );
+
+			/**
+			 * Without a price in the template the price of the Moneybird product applies,
+			 * for pro rata the price of the Orbis product is used instead.
+			 */
+			$full_price = \is_numeric( $detail->price ) ? $detail->price : $subscription->price;
+
+			if ( $factor < 1 ) {
+				if ( \is_numeric( $full_price ) ) {
+					$detail->price = $get_pro_rata_price( $full_price );
+				} else {
+					$detail->amount = \round( ( $detail->amount ?? 1 ) * $factor, 4 );
+				}
+			}
 
 			$description = $detail->description;
 
@@ -572,7 +607,7 @@ function orbis_moneybird_subscription_get_sales_invoice_details( $subscription, 
 				),
 			];
 
-			$detail->description = \implode( ' · ', $description_parts ) . $reference_suffix;
+			$detail->description = \implode( ' · ', $description_parts ) . $get_reference_suffix( $full_price );
 
 			$details[] = $detail;
 		}
@@ -589,11 +624,11 @@ function orbis_moneybird_subscription_get_sales_invoice_details( $subscription, 
 		( '' === $description_line ) ? $subscription->name : $description_line,
 	];
 
-	$description = \implode( ' · ', $description_parts ) . $reference_suffix;
+	$description = \implode( ' · ', $description_parts ) . $get_reference_suffix( $subscription->price );
 
 	$detail->description = $description;
-	$detail->amount      = \round( '1' * $factor, 2 );
-	$detail->price       = $subscription->price;
+	$detail->amount      = '1';
+	$detail->price       = ( $factor < 1 ) ? $get_pro_rata_price( $subscription->price ) : $subscription->price;
 	$detail->product_id  = \get_post_meta( $subscription->product_post_id, '_pronamic_moneybird_product_id', true );
 	$detail->project_id  = \get_post_meta( $subscription->product_post_id, '_pronamic_moneybird_project_id', true );
 	$detail->period      = $date_start->format( 'Ymd' ) . '..' . $date_end->format( 'Ymd' );
