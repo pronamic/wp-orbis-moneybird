@@ -23,7 +23,7 @@ if ( '' !== $authorization_id ) {
 $product_id = get_post_meta( get_post_field( 'ID' ), '_pronamic_moneybird_product_id', true );
 
 ?>
-<div class="card mt-3">
+<div class="card mb-3">
 	<div class="card-header"><?php esc_html_e( 'Moneybird', 'orbis-moneybird' ); ?></div>
 
 	<div class="card-body">
